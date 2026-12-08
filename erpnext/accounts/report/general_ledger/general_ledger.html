@@ -1,17 +1,78 @@
+{%
+	var is_distributor = frappe.user_roles.indexOf("Distributor") !== -1
+		&& frappe.session.user !== "Administrator";
+	var dist_name = "";
+
+	/* Amount formatter: no decimals */
+	var fmt = function (v) {
+		var n = Math.round(Number(v) || 0);
+		var s = format_currency(n, filters.presentation_currency, 0);
+		/* safety: strip any leftover .00 */
+		return s.replace(/\.0+(?!\d)/, "");
+	};
+
+	/* 1. Distributor login: customer(s) from User Permission */
+	if (is_distributor) {
+		var perms = frappe.defaults.get_user_permissions() || {};
+		var cust = perms["Customer"] || [];
+		dist_name = cust.map(function (p) { return p.doc; }).join(", ");
+	}
+
+	/* 2. Party filter of the ledger */
+	if (!dist_name) {
+		if (filters.party_name) {
+			dist_name = filters.party_name;
+		} else if (filters.party && filters.party.length) {
+			dist_name = Array.isArray(filters.party) ? filters.party.join(", ") : filters.party;
+		}
+	}
+
+	/* 3. Fallback: unique parties found in the ledger rows */
+	if (!dist_name) {
+		var seen = {};
+		var found = [];
+		for (var k = 0; k < data.length; k++) {
+			var p = data[k].party;
+			if (p && !seen[p]) {
+				seen[p] = 1;
+				found.push(p);
+			}
+		}
+		dist_name = found.join(", ");
+	}
+
+	/* Highlight style for Payment Entry rows (change the colour here) */
+	var pe_style = "background-color: #fff3cd; -webkit-print-color-adjust: exact; print-color-adjust: exact;";
+	/* Style for the new combined total row */
+	var total_style = "background-color: #e9ecef; font-weight: bold; -webkit-print-color-adjust: exact; print-color-adjust: exact;";
+	var last_total = null;
+%}
+
+<div style="text-align: center; margin-bottom: 5px;">
+	<div style="display: inline-block; position: relative; text-align: center;">
+		<img src="/files/logo-removebg-preview.png" alt="PCW"
+			style="position: absolute; right: 100%; top: 0; margin-right: 15px; height: 70px; width: auto;">
+		<div style="font-size: 28px; font-weight: bold; white-space: nowrap;">Popular Chemical Works (Pvt).Ltd</div>
+		<div style="font-size: 14px;">9-Km Sheikhupura Road Lahore</div>
+		<div style="font-size: 10px;">Tel:111-111-105 &nbsp; NTN: 0786716-6</div>
+	</div>
+</div>
+
+
+
+<hr>
+
 <h2 class="text-center">{%= __("Statement of Account") %}</h2>
-<h4 class="text-center">
-	{% if (filters.party_name) { %}
-		{%= filters.party_name %}
-	{% } else if (filters.party && filters.party.length) { %}
-		{%= filters.party %}
-	{% } else if (filters.account) { %}
-		{%= filters.account %}
-	{% } %}
-</h4>
+
+{% if (dist_name) { %}
+<div style="margin-top: 10px; font-size: 14px; text-align: center;">
+	<b>{%= dist_name %}</b> 
+</div>
+{% } %}
 
 <h6 class="text-center">
 	{% if (filters.tax_id) { %}
-	{%= __("Tax Id: ")%}	{%= filters.tax_id %}
+		{%= __("Tax Id: ") %} {%= filters.tax_id %}
 	{% } %}
 </h6>
 
@@ -21,6 +82,7 @@
 	{%= frappe.datetime.str_to_user(filters.to_date) %}
 </h5>
 <hr>
+
 <table class="table table-bordered">
 	<thead>
 		<tr>
@@ -33,44 +95,74 @@
 		</tr>
 	</thead>
 	<tbody>
-		{% for(var i=0, l=data.length; i<l; i++) { %}
+		{% for(var i=0, l=data.length; i<l; i++) {
+			var row = data[i];
+			var acc = (row.account || "").toString().replace(/'/g, "").trim().toLowerCase();
+			var is_total = !row.posting_date && (acc === "total" || acc === __("Total").toLowerCase());
+			var is_closing = !row.posting_date && (acc.indexOf("closing") === 0
+				|| acc === __("Closing (Opening + Total)").toLowerCase());
+			var is_pe = row.posting_date && row.voucher_type === "Payment Entry";
+			var cell_style = is_pe ? pe_style : "";
+		%}
+
+		{% if (is_total) { %}
+			{% last_total = row; %}
+
+		{% } else if (is_closing) { %}
+			<tr style="{%= total_style %}">
+				<td colspan="3" style="{%= total_style %}">{%= __("Total") %}</td>
+				<td style="text-align: right; {%= total_style %}">
+					{%= last_total ? fmt(last_total.debit) : "" %}
+				</td>
+				<td style="text-align: right; {%= total_style %}">
+					{%= last_total ? fmt(last_total.credit) : "" %}
+				</td>
+				<td style="text-align: right; {%= total_style %}">
+					{%= fmt(row.balance) %}
+				</td>
+			</tr>
+			{% last_total = null; %}
+
+		{% } else { %}
 			<tr>
-			{% if(data[i].posting_date) { %}
-				<td>{%= frappe.datetime.str_to_user(data[i].posting_date) %}</td>
-				<td>{%= data[i].voucher_type %}
-					<br>{%= data[i].voucher_no %}</td>
-				<td>
+			{% if(row.posting_date) { %}
+				<td style="{%= cell_style %}">{%= frappe.datetime.str_to_user(row.posting_date) %}</td>
+				<td style="{%= cell_style %}">{%= row.voucher_type %}
+					<br>{%= row.voucher_no %}</td>
+				<td style="{%= cell_style %}">
 					{% if(!(filters.party || filters.account)) { %}
-						{%= data[i].party || data[i].account %}
+						{%= row.party || row.account %}
 						<br>
 					{% } %}
 
-					{{ __("Against") }}: {%= data[i].against %}
-					<br>{%= __("Remarks") %}: {%= data[i].remarks %}
-					{% if(data[i].bill_no) { %}
-						<br>{%= __("Supplier Invoice No") %}: {%= data[i].bill_no %}
+					{%= __("Against") %}: {%= row.against %}
+					<br>{%= __("Remarks") %}: {%= row.remarks %}
+					{% if(row.bill_no) { %}
+						<br>{%= __("Supplier Invoice No") %}: {%= row.bill_no %}
 					{% } %}
-					</td>
-					<td style="text-align: right">
-						{%= format_currency(data[i].debit, filters.presentation_currency) %}</td>
-					<td style="text-align: right">
-						{%= format_currency(data[i].credit, filters.presentation_currency) %}</td>
+				</td>
+				<td style="text-align: right; {%= cell_style %}">
+					{%= fmt(row.debit) %}</td>
+				<td style="text-align: right; {%= cell_style %}">
+					{%= fmt(row.credit) %}</td>
 			{% } else { %}
 				<td></td>
 				<td></td>
-				<td><b>{%= frappe.format(data[i].account, {fieldtype: "Link"}) || "&nbsp;" %}</b></td>
+				<td><b>{%= frappe.format(row.account, {fieldtype: "Link"}) || "&nbsp;" %}</b></td>
 				<td style="text-align: right">
-					{%= data[i].account && format_currency(data[i].debit, filters.presentation_currency) %}
+					{%= row.account && fmt(row.debit) %}
 				</td>
 				<td style="text-align: right">
-					{%= data[i].account && format_currency(data[i].credit, filters.presentation_currency) %}
+					{%= row.account && fmt(row.credit) %}
 				</td>
 			{% } %}
-				<td style="text-align: right">
-					{%= format_currency(data[i].balance, filters.presentation_currency) %}
+				<td style="text-align: right; font-weight: bold; {%= cell_style %}">
+					{%= fmt(row.balance) %}
 				</td>
 			</tr>
 		{% } %}
+
+		{% } %}
 	</tbody>
 </table>
-<p class="text-right text-muted">Printed On {%= frappe.datetime.str_to_user(frappe.datetime.get_datetime_as_string()) %}</p>
+<p class="text-right text-muted">{%= __("Printed On") %} {%= frappe.datetime.str_to_user(frappe.datetime.get_datetime_as_string()) %}</p>
