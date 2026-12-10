@@ -60,7 +60,7 @@ frappe.query_reports["General Ledger"] = {
 			"label": __("Party Type"),
 			"fieldtype": "Link",
 			"options": "Party Type",
-			"default": "",
+			"default": "Customer",
 			on_change: function () {
 				frappe.query_report.set_filter_value('party', "");
 			}

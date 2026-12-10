@@ -3,42 +3,26 @@
 		&& frappe.session.user !== "Administrator";
 	var dist_name = "";
 
-	/* Amount formatter: no decimals */
+	/* Amount formatter: no decimals, no currency symbol (no "Rs") */
 	var fmt = function (v) {
 		var n = Math.round(Number(v) || 0);
-		var s = format_currency(n, filters.presentation_currency, 0);
-		/* safety: strip any leftover .00 */
-		return s.replace(/\.0+(?!\d)/, "");
+		return format_number(n, null, 0);
 	};
 
-	/* 1. Distributor login: customer(s) from User Permission */
+	/* 1. Logged-in user has the Distributor role: use its Customer from User Permission */
 	if (is_distributor) {
 		var perms = frappe.defaults.get_user_permissions() || {};
 		var cust = perms["Customer"] || [];
 		dist_name = cust.map(function (p) { return p.doc; }).join(", ");
 	}
 
-	/* 2. Party filter of the ledger */
+	/* 2. Any other user: only use the Party selected in the ledger filter */
 	if (!dist_name) {
 		if (filters.party_name) {
 			dist_name = filters.party_name;
 		} else if (filters.party && filters.party.length) {
 			dist_name = Array.isArray(filters.party) ? filters.party.join(", ") : filters.party;
 		}
-	}
-
-	/* 3. Fallback: unique parties found in the ledger rows */
-	if (!dist_name) {
-		var seen = {};
-		var found = [];
-		for (var k = 0; k < data.length; k++) {
-			var p = data[k].party;
-			if (p && !seen[p]) {
-				seen[p] = 1;
-				found.push(p);
-			}
-		}
-		dist_name = found.join(", ");
 	}
 
 	/* Highlight style for Payment Entry rows (change the colour here) */
@@ -50,25 +34,17 @@
 
 <div style="text-align: center; margin-bottom: 5px;">
 	<div style="display: inline-block; position: relative; text-align: center;">
-		<img src="/files/logo-removebg-preview.png" alt="PCW"
+		<img src="/assets/erpnext/images/erpnext-logo.svg" alt="PCW"
 			style="position: absolute; right: 100%; top: 0; margin-right: 15px; height: 70px; width: auto;">
-		<div style="font-size: 28px; font-weight: bold; white-space: nowrap;">Popular Chemical Works (Pvt).Ltd</div>
-		<div style="font-size: 14px;">9-Km Sheikhupura Road Lahore</div>
-		<div style="font-size: 10px;">Tel:111-111-105 &nbsp; NTN: 0786716-6</div>
+		<div style="font-size: 28px; font-weight: bold; white-space: nowrap;">Popular Chemical Works (Pvt.) Ltd.</div>
+		<!-- <div style="font-size: 14px;">9-Km Sheikhupura Road Lahore</div>
+		<div style="font-size: 10px;">Tel:111-111-105 &nbsp; NTN: 0786716-6</div> -->
 	</div>
 </div>
 
-
-
-<hr>
-
-<h2 class="text-center">{%= __("Statement of Account") %}</h2>
-
-{% if (dist_name) { %}
-<div style="margin-top: 10px; font-size: 14px; text-align: center;">
-	<b>{%= dist_name %}</b> 
-</div>
-{% } %}
+<h2 style="margin-top: 0;" class="text-center">
+	{%= __("Ledger Statement") %}{% if (dist_name) { %}: <span style="font-weight: bolder;">{%= dist_name %}</span>{% } %}
+</h2>
 
 <h6 class="text-center">
 	{% if (filters.tax_id) { %}
@@ -76,7 +52,7 @@
 	{% } %}
 </h6>
 
-<h5 class="text-center">
+<h5 class="text-center" style="font-size: 18px; font-weight: bold;">
 	{%= frappe.datetime.str_to_user(filters.from_date) %}
 	{%= __("to") %}
 	{%= frappe.datetime.str_to_user(filters.to_date) %}
@@ -91,7 +67,7 @@
 			<th style="width: 25%">{%= __("Party") %}</th>
 			<th style="width: 15%">{%= __("Debit") %}</th>
 			<th style="width: 15%">{%= __("Credit") %}</th>
-			<th style="width: 18%">{%= __("Balance (Dr - Cr)") %}</th>
+			<th style="width: 18%">{%= __("Balance") %}</th>
 		</tr>
 	</thead>
 	<tbody>
