@@ -46,11 +46,11 @@
 	{%= __("Ledger Statement") %}{% if (dist_name) { %}: <span style="font-weight: bolder;">{%= dist_name %}</span>{% } %}
 </h2>
 
-<h6 class="text-center">
+<!-- <h6 class="text-center">
 	{% if (filters.tax_id) { %}
 		{%= __("Tax Id: ") %} {%= filters.tax_id %}
 	{% } %}
-</h6>
+</h6> -->
 
 <h5 class="text-center" style="font-size: 18px; font-weight: bold;">
 	{%= frappe.datetime.str_to_user(filters.from_date) %}
@@ -62,12 +62,12 @@
 <table class="table table-bordered">
 	<thead>
 		<tr>
-			<th style="width: 12%">{%= __("Date") %}</th>
-			<th style="width: 15%">{%= __("Ref") %}</th>
-			<th style="width: 25%">{%= __("Party") %}</th>
-			<th style="width: 15%">{%= __("Debit") %}</th>
-			<th style="width: 15%">{%= __("Credit") %}</th>
-			<th style="width: 18%">{%= __("Balance") %}</th>
+			<th style="width: 12%; text-align: center;">{%= __("Date") %}</th>
+			<th style="width: 15%; text-align: center;">{%= __("Ref") %}</th>
+			<th style="width: 25%; text-align: center;">{%= __("Party") %}</th>
+			<th style="width: 15%; text-align: center;">{%= __("Debit") %}</th>
+			<th style="width: 15%; text-align: center;">{%= __("Credit") %}</th>
+			<th style="width: 18%; text-align: center;">{%= __("Balance") %}</th>
 		</tr>
 	</thead>
 	<tbody>
