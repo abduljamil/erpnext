@@ -1,0 +1,279 @@
+import frappe
+from frappe import _
+
+
+def execute(filters=None):
+    filters = frappe._dict(filters or {})
+    report_type = filters.report_type or "Quotation"
+
+    report_map = {
+        "Quotation": get_quotation_report,
+        "Sales Order": get_sales_order_report,
+        "Payments": get_payments_report,
+        "Delivery Challan": get_delivery_challan_report,
+        "Sales Invoice": get_sales_invoice_report,
+
+        
+    }
+
+    if report_type not in report_map:
+        frappe.msgprint(_("{0} report abhi ready nahi hai").format(report_type))
+        return [], []
+
+    return report_map[report_type](filters)
+
+
+def get_quotation_report(filters):
+    columns = [
+        {"label": _("Voucher #"), "fieldname": "voucher_no", "fieldtype": "Link", "options": "Quotation", "width": 140},
+        {"label": _("Party Name"), "fieldname": "party_name", "fieldtype": "Data", "width": 200},
+        {"label": _("Station"), "fieldname": "station", "fieldtype": "Link", "options": "Territory", "width": 120},
+        {"label": _("Date"), "fieldname": "date", "fieldtype": "Date", "width": 100},
+        {"label": _("Order Month"), "fieldname": "order_month", "fieldtype": "Data", "width": 110},
+        {"label": _("Order Year"), "fieldname": "order_year", "fieldtype": "Int", "width": 90},
+        {"label": _("Amount"), "fieldname": "amount", "fieldtype": "Currency", "width": 120},
+        {"label": _("Status"), "fieldname": "status", "fieldtype": "Data", "width": 100},
+        {"label": _("Team"), "fieldname": "team", "fieldtype": "Data", "width": 150},
+    ]
+
+    conditions = ""
+    if filters.get("party_name"):
+        conditions += " AND q.party_name = %(party_name)s"
+
+    data = frappe.db.sql("""
+        SELECT
+            q.name AS voucher_no,
+            q.customer_name AS party_name,
+            q.territory AS station,
+            q.transaction_date AS date,
+            MONTHNAME(q.transaction_date) AS order_month,
+            YEAR(q.transaction_date) AS order_year,
+            q.grand_total AS amount,
+            q.status AS status,
+            (SELECT GROUP_CONCAT(DISTINCT i.belong_to SEPARATOR ', ')
+             FROM `tabQuotation Item` qi
+             INNER JOIN `tabItem` i ON i.name = qi.item_code
+             WHERE qi.parent = q.name
+                AND IFNULL(i.belong_to, '') != '') AS team
+        FROM `tabQuotation` q
+        WHERE q.docstatus < 2
+            AND q.quotation_to = 'Customer'
+            AND q.transaction_date BETWEEN %(from_date)s AND %(to_date)s
+            {conditions}
+        ORDER BY q.transaction_date DESC
+    """.format(conditions=conditions), filters, as_dict=True)
+
+    return columns, data
+
+def get_sales_order_report(filters):
+    columns = [
+        {"label": _("Voucher #"), "fieldname": "voucher_no", "fieldtype": "Link", "options": "Sales Order", "width": 140},
+        {"label": _("Party Name"), "fieldname": "party_name", "fieldtype": "Link", "options": "Customer", "width": 200},
+        {"label": _("Station"), "fieldname": "station", "fieldtype": "Link", "options": "Territory", "width": 120},
+        {"label": _("Order No"), "fieldname": "order_no", "fieldtype": "Data", "width": 110},
+        {"label": _("Date"), "fieldname": "date", "fieldtype": "Date", "width": 100},
+        {"label": _("Order Month"), "fieldname": "order_month", "fieldtype": "Data", "width": 110},
+        {"label": _("Order Year"), "fieldname": "order_year", "fieldtype": "Int", "width": 90},
+        {"label": _("Amount"), "fieldname": "amount", "fieldtype": "Currency", "width": 120},
+        {"label": _("Status"), "fieldname": "status", "fieldtype": "Data", "width": 130},
+        {"label": _("Team"), "fieldname": "team", "fieldtype": "Data", "width": 150},
+    ]
+
+    conditions = ""
+    if filters.get("party_name"):
+        conditions += " AND so.customer = %(party_name)s"
+
+    data = frappe.db.sql("""
+        SELECT
+            so.name AS voucher_no,
+            so.customer AS party_name,
+            so.territory AS station,
+            so.book_sr_no AS order_no,
+            so.transaction_date AS date,
+            MONTHNAME(so.transaction_date) AS order_month,
+            YEAR(so.transaction_date) AS order_year,
+            so.grand_total AS amount,
+            so.status AS status,
+            (SELECT GROUP_CONCAT(DISTINCT i.belong_to SEPARATOR ', ')
+             FROM `tabSales Order Item` soi
+             INNER JOIN `tabItem` i ON i.name = soi.item_code
+             WHERE soi.parent = so.name
+                AND IFNULL(i.belong_to, '') != '') AS team
+        FROM `tabSales Order` so
+        WHERE so.docstatus < 2
+            AND so.transaction_date BETWEEN %(from_date)s AND %(to_date)s
+            {conditions}
+        ORDER BY so.transaction_date DESC
+    """.format(conditions=conditions), filters, as_dict=True)
+
+    return columns, data
+
+def get_payments_report(filters):
+    columns = [
+        {"label": _("Voucher #"), "fieldname": "voucher_no", "fieldtype": "Link", "options": "Payment Entry", "width": 140},
+        {"label": _("Customer Name"), "fieldname": "party_name", "fieldtype": "Data", "width": 200},
+        {"label": _("Station"), "fieldname": "station", "fieldtype": "Link", "options": "Territory", "width": 120},
+        {"label": _("Posting Date"), "fieldname": "posting_date", "fieldtype": "Date", "width": 100},
+        {"label": _("Mode of Payment"), "fieldname": "mode_of_payment", "fieldtype": "Data", "width": 130},
+        {"label": _("Team"), "fieldname": "team", "fieldtype": "Data", "width": 120},
+        {"label": _("Grand Total Order Amount"), "fieldname": "grand_total", "fieldtype": "Currency", "width": 150},
+        {"label": _("Paid Amount"), "fieldname": "paid_amount", "fieldtype": "Currency", "width": 120},
+        {"label": _("Outstanding"), "fieldname": "outstanding", "fieldtype": "Currency", "width": 120},
+        {"label": _("Remarks"), "fieldname": "remarks", "fieldtype": "Data", "width": 200},
+        {"label": _("Payments Reference #"), "fieldname": "reference_no", "fieldtype": "Data", "width": 150},
+        {"label": _("Reference Date"), "fieldname": "reference_date", "fieldtype": "Date", "width": 110},
+        {"label": _("Status"), "fieldname": "status", "fieldtype": "Data", "width": 100},
+    ]
+
+    conditions = ""
+    if filters.get("party_name"):
+        conditions += " AND pe.party = %(party_name)s"
+
+    data = frappe.db.sql("""
+        SELECT
+            pe.name AS voucher_no,
+            pe.party_name AS party_name,
+            c.territory AS station,
+            pe.posting_date AS posting_date,
+            pe.mode_of_payment AS mode_of_payment,
+            pe.team AS team,
+            (SELECT IFNULL(SUM(so.grand_total), 0)
+             FROM `tabPayment Entry Reference` per
+             INNER JOIN `tabSales Order` so ON so.name = per.reference_name
+             WHERE per.parent = pe.name
+                AND per.reference_doctype = 'Sales Order') AS grand_total,
+            pe.paid_amount AS paid_amount,
+            pe.remarks AS remarks,
+            pe.reference_no AS reference_no,
+            pe.reference_date AS reference_date,
+            pe.status AS status
+        FROM `tabPayment Entry` pe
+        LEFT JOIN `tabCustomer` c ON c.name = pe.party
+        WHERE pe.docstatus < 2
+            AND pe.party_type = 'Customer'
+            AND pe.posting_date BETWEEN %(from_date)s AND %(to_date)s
+            {conditions}
+        ORDER BY pe.posting_date DESC
+    """.format(conditions=conditions), filters, as_dict=True)
+
+    for row in data:
+        row["outstanding"] = (row.grand_total or 0) - (row.paid_amount or 0)
+
+    return columns, data
+
+
+def get_delivery_challan_report(filters):
+    columns = [
+        {"label": _("Voucher #"), "fieldname": "voucher_no", "fieldtype": "Link", "options": "Delivery Note", "width": 140},
+        {"label": _("Party Name"), "fieldname": "party_name", "fieldtype": "Link", "options": "Customer", "width": 200},
+        {"label": _("Station"), "fieldname": "station", "fieldtype": "Link", "options": "Territory", "width": 120},
+        {"label": _("Date"), "fieldname": "date", "fieldtype": "Date", "width": 100},
+        {"label": _("Order No"), "fieldname": "order_no", "fieldtype": "Data", "width": 110},
+        {"label": _("DC No"), "fieldname": "dc_no", "fieldtype": "Data", "width": 110},
+        {"label": _("DC Date"), "fieldname": "dc_date", "fieldtype": "Date", "width": 100},
+        {"label": _("TR/RR #"), "fieldname": "tr_rr_no", "fieldtype": "Data", "width": 110},
+        {"label": _("TR/RR Date"), "fieldname": "tr_date", "fieldtype": "Date", "width": 100},
+        {"label": _("Item"), "fieldname": "item_name", "fieldtype": "Data", "width": 200},
+        {"label": _("Quantity"), "fieldname": "qty", "fieldtype": "Float", "width": 90},
+        {"label": _("Rate"), "fieldname": "rate", "fieldtype": "Currency", "width": 100},
+        {"label": _("Batch #"), "fieldname": "batch_no", "fieldtype": "Data", "width": 120},
+        {"label": _("Total Amount"), "fieldname": "total_amount", "fieldtype": "Currency", "width": 120},
+    ]
+
+    conditions = ""
+    if filters.get("party_name"):
+        conditions += " AND dn.customer = %(party_name)s"
+
+    data = frappe.db.sql("""
+        SELECT
+            dn.name AS voucher_no,
+            dn.customer AS party_name,
+            c.territory AS station,
+            dn.posting_date AS date,
+            sd.order_no AS order_no,
+            sd.delivery_challan AS dc_no,
+            sd.dc_date AS dc_date,
+            sd.tr__rr_no AS tr_rr_no,
+            sd.tr_date AS tr_date,
+            dni.item_name AS item_name,
+            dni.qty AS qty,
+            dni.rate AS rate,
+            dni.batch_no AS batch_no,
+            dn.grand_total AS total_amount
+        FROM `tabDelivery Note` dn
+        LEFT JOIN `tabCustomer` c ON c.name = dn.customer
+        LEFT JOIN `tabSales Details Table` sd ON sd.parent = dn.name
+        LEFT JOIN `tabDelivery Note Item` dni ON dni.parent = dn.name
+        WHERE dn.docstatus < 2
+            AND dn.posting_date BETWEEN %(from_date)s AND %(to_date)s
+            {conditions}
+        ORDER BY dn.posting_date DESC, dn.name, dni.idx
+    """.format(conditions=conditions), filters, as_dict=True)
+
+    return columns, data
+
+def get_sales_invoice_report(filters):
+    columns = [
+        {"label": _("Voucher #"), "fieldname": "voucher_no", "fieldtype": "Link", "options": "Sales Invoice", "width": 140},
+        {"label": _("Party Name"), "fieldname": "party_name", "fieldtype": "Link", "options": "Customer", "width": 200},
+        {"label": _("Station"), "fieldname": "station", "fieldtype": "Link", "options": "Territory", "width": 120},
+        {"label": _("Invoice Date"), "fieldname": "invoice_date", "fieldtype": "Date", "width": 100},
+        {"label": _("Invoice #"), "fieldname": "invoice_no", "fieldtype": "Data", "width": 110},
+        {"label": _("DC No"), "fieldname": "dc_no", "fieldtype": "Data", "width": 110},
+        {"label": _("DC Date"), "fieldname": "dc_date", "fieldtype": "Date", "width": 100},
+        {"label": _("TR/RR #"), "fieldname": "tr_rr_no", "fieldtype": "Data", "width": 110},
+        {"label": _("TR/RR Date"), "fieldname": "tr_date", "fieldtype": "Date", "width": 100},
+        {"label": _("Quantity"), "fieldname": "qty", "fieldtype": "Float", "width": 90},
+        {"label": _("Rate"), "fieldname": "rate", "fieldtype": "Currency", "width": 100},
+        {"label": _("Team"), "fieldname": "team", "fieldtype": "Data", "width": 120},
+        {"label": _("Batch No"), "fieldname": "batch_no", "fieldtype": "Data", "width": 120},
+        {"label": _("1% Tax"), "fieldname": "tax_1", "fieldtype": "Currency", "width": 110},
+        {"label": _("0.10% Tax"), "fieldname": "tax_01", "fieldtype": "Currency", "width": 110},
+        {"label": _("Net Amount"), "fieldname": "net_amount", "fieldtype": "Currency", "width": 120},
+    ]
+
+    conditions = ""
+    if filters.get("party_name"):
+        conditions += " AND si.customer = %(party_name)s"
+
+    values = dict(filters)
+    values["tax_1_account"] = "Add Tax 1 % - PCW"      # <-- apne asal account name se check karein
+    values["tax_01_account"] = "Add Tax 0.1 % - PCW"
+
+    data = frappe.db.sql("""
+        SELECT
+            si.name AS voucher_no,
+            si.customer AS party_name,
+            si.territory AS station,
+            si.posting_date AS invoice_date,
+            si.invoice_no AS invoice_no,
+            od.delivery_challan AS dc_no,
+            od.dc_date AS dc_date,
+            od.tr__rr_no AS tr_rr_no,
+            od.tr_date AS tr_date,
+            sii.qty AS qty,
+            sii.rate AS rate,
+            i.belong_to AS team,
+            sii.batch_no AS batch_no,
+            (SELECT IFNULL(SUM(stc.base_tax_amount), 0)
+             FROM `tabSales Taxes and Charges` stc
+             WHERE stc.parent = si.name
+                AND stc.parenttype = 'Sales Invoice'
+                AND stc.account_head = %(tax_1_account)s) AS tax_1,
+            (SELECT IFNULL(SUM(stc.base_tax_amount), 0)
+             FROM `tabSales Taxes and Charges` stc
+             WHERE stc.parent = si.name
+                AND stc.parenttype = 'Sales Invoice'
+                AND stc.account_head = %(tax_01_account)s) AS tax_01,
+            si.grand_total AS net_amount
+        FROM `tabSales Invoice` si
+        LEFT JOIN `tabOrder Details Child` od ON od.parent = si.name
+        LEFT JOIN `tabSales Invoice Item` sii ON sii.parent = si.name
+        LEFT JOIN `tabItem` i ON i.name = sii.item_code
+        WHERE si.docstatus < 2
+            AND si.posting_date BETWEEN %(from_date)s AND %(to_date)s
+            {conditions}
+        ORDER BY si.posting_date DESC, si.name, sii.idx
+    """.format(conditions=conditions), values, as_dict=True)
+
+    return columns, data
