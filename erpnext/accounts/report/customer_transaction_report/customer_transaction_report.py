@@ -276,10 +276,10 @@ def get_sales_invoice_report(filters):
             si.territory AS station,
             si.posting_date AS invoice_date,
             si.invoice_no AS invoice_no,
-            od.delivery_challan AS dc_no,
-            od.dc_date AS dc_date,
-            od.tr__rr_no AS tr_rr_no,
-            od.tr_date AS tr_date,
+            sdt.delivery_challan AS dc_no,
+            sdt.dc_date AS dc_date,
+            sdt.tr__rr_no AS tr_rr_no,
+            sdt.tr_date AS tr_date,
             sii.item_name AS item_name,
             sii.qty AS qty,
             sii.rate AS rate,
@@ -298,14 +298,13 @@ def get_sales_invoice_report(filters):
             si.grand_total AS net_amount,
             si.status AS status
         FROM `tabSales Invoice` si
-        LEFT JOIN `tabOrder Details Child` od
-            ON od.parent = si.name AND od.parenttype = 'Sales Invoice'
+        LEFT JOIN `tabSales Details Table` sdt
+            ON sdt.parent = si.name AND sdt.parenttype = 'Sales Invoice'
         LEFT JOIN `tabSales Invoice Item` sii ON sii.parent = si.name
         WHERE si.docstatus < 2
-            AND si.status != 'Cancelled'
+            AND IFNULL(si.status, '') != 'Cancelled'
             AND si.posting_date BETWEEN %(from_date)s AND %(to_date)s
             {conditions}
         ORDER BY si.posting_date DESC, si.name, sii.idx
     """.format(conditions=conditions), values, as_dict=True)
-
     return columns, data
