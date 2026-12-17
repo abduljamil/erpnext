@@ -12,8 +12,6 @@ def execute(filters=None):
         "Payments": get_payments_report,
         "Delivery Challan": get_delivery_challan_report,
         "Sales Invoice": get_sales_invoice_report,
-
-        
     }
 
     if report_type not in report_map:
@@ -23,6 +21,7 @@ def execute(filters=None):
     return report_map[report_type](filters)
 
 
+# ---------------------------------------------------------------- Quotation
 def get_quotation_report(filters):
     columns = [
         {"label": _("Voucher #"), "fieldname": "voucher_no", "fieldtype": "Link", "options": "Quotation", "width": 140},
@@ -31,7 +30,7 @@ def get_quotation_report(filters):
         {"label": _("Date"), "fieldname": "date", "fieldtype": "Date", "width": 100},
         {"label": _("Order Month"), "fieldname": "order_month", "fieldtype": "Data", "width": 110},
         {"label": _("Order Year"), "fieldname": "order_year", "fieldtype": "Int", "width": 90},
-        {"label": _("Amount"), "fieldname": "amount", "fieldtype": "Currency", "width": 120},
+        {"label": _("Amount"), "fieldname": "amount", "fieldtype": "Float", "precision": 2, "width": 120},
         {"label": _("Status"), "fieldname": "status", "fieldtype": "Data", "width": 100},
         {"label": _("Team"), "fieldname": "team", "fieldtype": "Data", "width": 150},
     ]
@@ -57,6 +56,7 @@ def get_quotation_report(filters):
                 AND IFNULL(i.belong_to, '') != '') AS team
         FROM `tabQuotation` q
         WHERE q.docstatus < 2
+            AND q.status != 'Cancelled'
             AND q.quotation_to = 'Customer'
             AND q.transaction_date BETWEEN %(from_date)s AND %(to_date)s
             {conditions}
@@ -65,6 +65,8 @@ def get_quotation_report(filters):
 
     return columns, data
 
+
+# -------------------------------------------------------------- Sales Order
 def get_sales_order_report(filters):
     columns = [
         {"label": _("Voucher #"), "fieldname": "voucher_no", "fieldtype": "Link", "options": "Sales Order", "width": 140},
@@ -74,7 +76,7 @@ def get_sales_order_report(filters):
         {"label": _("Date"), "fieldname": "date", "fieldtype": "Date", "width": 100},
         {"label": _("Order Month"), "fieldname": "order_month", "fieldtype": "Data", "width": 110},
         {"label": _("Order Year"), "fieldname": "order_year", "fieldtype": "Int", "width": 90},
-        {"label": _("Amount"), "fieldname": "amount", "fieldtype": "Currency", "width": 120},
+        {"label": _("Amount"), "fieldname": "amount", "fieldtype": "Float", "precision": 2, "width": 120},
         {"label": _("Status"), "fieldname": "status", "fieldtype": "Data", "width": 130},
         {"label": _("Team"), "fieldname": "team", "fieldtype": "Data", "width": 150},
     ]
@@ -101,6 +103,7 @@ def get_sales_order_report(filters):
                 AND IFNULL(i.belong_to, '') != '') AS team
         FROM `tabSales Order` so
         WHERE so.docstatus < 2
+            AND so.status != 'Cancelled'
             AND so.transaction_date BETWEEN %(from_date)s AND %(to_date)s
             {conditions}
         ORDER BY so.transaction_date DESC
@@ -108,6 +111,8 @@ def get_sales_order_report(filters):
 
     return columns, data
 
+
+# ----------------------------------------------------------------- Payments
 def get_payments_report(filters):
     columns = [
         {"label": _("Voucher #"), "fieldname": "voucher_no", "fieldtype": "Link", "options": "Payment Entry", "width": 140},
@@ -116,13 +121,13 @@ def get_payments_report(filters):
         {"label": _("Posting Date"), "fieldname": "posting_date", "fieldtype": "Date", "width": 100},
         {"label": _("Mode of Payment"), "fieldname": "mode_of_payment", "fieldtype": "Data", "width": 130},
         {"label": _("Team"), "fieldname": "team", "fieldtype": "Data", "width": 120},
-        {"label": _("Grand Total Order Amount"), "fieldname": "grand_total", "fieldtype": "Currency", "width": 150},
-        {"label": _("Paid Amount"), "fieldname": "paid_amount", "fieldtype": "Currency", "width": 120},
-        {"label": _("Outstanding"), "fieldname": "outstanding", "fieldtype": "Currency", "width": 120},
+        {"label": _("Grand Total Order Amount"), "fieldname": "grand_total", "fieldtype": "Float", "precision": 2, "width": 150},
+        {"label": _("Paid Amount"), "fieldname": "paid_amount", "fieldtype": "Float", "precision": 2, "width": 120},
+        {"label": _("Outstanding"), "fieldname": "outstanding", "fieldtype": "Float", "precision": 2, "width": 120},
         {"label": _("Remarks"), "fieldname": "remarks", "fieldtype": "Data", "width": 200},
         {"label": _("Payments Reference #"), "fieldname": "reference_no", "fieldtype": "Data", "width": 150},
         {"label": _("Reference Date"), "fieldname": "reference_date", "fieldtype": "Date", "width": 110},
-        {"label": _("Status"), "fieldname": "status", "fieldtype": "Data", "width": 100},
+        {"label": _("Status"), "fieldname": "status", "fieldtype": "Data", "width": 130},
     ]
 
     conditions = ""
@@ -138,10 +143,24 @@ def get_payments_report(filters):
             pe.mode_of_payment AS mode_of_payment,
             pe.team AS team,
             (SELECT IFNULL(SUM(so.grand_total), 0)
-             FROM `tabPayment Entry Reference` per
-             INNER JOIN `tabSales Order` so ON so.name = per.reference_name
-             WHERE per.parent = pe.name
-                AND per.reference_doctype = 'Sales Order') AS grand_total,
+             FROM `tabSales Order` so
+             WHERE so.name IN (
+                -- 1) Payment Entry mein seedha Sales Order link
+                SELECT per1.reference_name
+                FROM `tabPayment Entry Reference` per1
+                WHERE per1.parent = pe.name
+                    AND per1.reference_doctype = 'Sales Order'
+                UNION
+                -- 2) Payment Entry mein Sales Invoice link, aur invoice ki Sales Order
+                SELECT sii.sales_order
+                FROM `tabPayment Entry Reference` per2
+                INNER JOIN `tabSales Invoice Item` sii
+                    ON sii.parent = per2.reference_name
+                WHERE per2.parent = pe.name
+                    AND per2.reference_doctype = 'Sales Invoice'
+                    AND IFNULL(sii.sales_order, '') != ''
+             )
+            ) AS grand_total,
             pe.paid_amount AS paid_amount,
             pe.remarks AS remarks,
             pe.reference_no AS reference_no,
@@ -150,6 +169,7 @@ def get_payments_report(filters):
         FROM `tabPayment Entry` pe
         LEFT JOIN `tabCustomer` c ON c.name = pe.party
         WHERE pe.docstatus < 2
+            AND IFNULL(pe.status, '') != 'Cancelled'
             AND pe.party_type = 'Customer'
             AND pe.posting_date BETWEEN %(from_date)s AND %(to_date)s
             {conditions}
@@ -162,6 +182,7 @@ def get_payments_report(filters):
     return columns, data
 
 
+# --------------------------------------------------------- Delivery Challan
 def get_delivery_challan_report(filters):
     columns = [
         {"label": _("Voucher #"), "fieldname": "voucher_no", "fieldtype": "Link", "options": "Delivery Note", "width": 140},
@@ -174,10 +195,11 @@ def get_delivery_challan_report(filters):
         {"label": _("TR/RR #"), "fieldname": "tr_rr_no", "fieldtype": "Data", "width": 110},
         {"label": _("TR/RR Date"), "fieldname": "tr_date", "fieldtype": "Date", "width": 100},
         {"label": _("Item"), "fieldname": "item_name", "fieldtype": "Data", "width": 200},
-        {"label": _("Quantity"), "fieldname": "qty", "fieldtype": "Float", "width": 90},
-        {"label": _("Rate"), "fieldname": "rate", "fieldtype": "Currency", "width": 100},
+        {"label": _("Quantity"), "fieldname": "qty", "fieldtype": "int", "width": 90},
+        {"label": _("Rate"), "fieldname": "rate", "fieldtype": "Float", "precision": 2, "width": 100},
         {"label": _("Batch #"), "fieldname": "batch_no", "fieldtype": "Data", "width": 120},
-        {"label": _("Total Amount"), "fieldname": "total_amount", "fieldtype": "Currency", "width": 120},
+        {"label": _("Total Amount"), "fieldname": "total_amount", "fieldtype": "Float", "precision": 2, "width": 120},
+        {"label": _("Status"), "fieldname": "status", "fieldtype": "Data", "width": 110},
     ]
 
     conditions = ""
@@ -199,12 +221,15 @@ def get_delivery_challan_report(filters):
             dni.qty AS qty,
             dni.rate AS rate,
             dni.batch_no AS batch_no,
-            dn.grand_total AS total_amount
+            dn.grand_total AS total_amount,
+            dn.status AS status
         FROM `tabDelivery Note` dn
         LEFT JOIN `tabCustomer` c ON c.name = dn.customer
-        LEFT JOIN `tabSales Details Table` sd ON sd.parent = dn.name
+        LEFT JOIN `tabSales Details Table` sd
+            ON sd.parent = dn.name AND sd.parenttype = 'Delivery Note'
         LEFT JOIN `tabDelivery Note Item` dni ON dni.parent = dn.name
         WHERE dn.docstatus < 2
+            AND dn.status != 'Cancelled'
             AND dn.posting_date BETWEEN %(from_date)s AND %(to_date)s
             {conditions}
         ORDER BY dn.posting_date DESC, dn.name, dni.idx
@@ -212,6 +237,8 @@ def get_delivery_challan_report(filters):
 
     return columns, data
 
+
+# ------------------------------------------------------------ Sales Invoice
 def get_sales_invoice_report(filters):
     columns = [
         {"label": _("Voucher #"), "fieldname": "voucher_no", "fieldtype": "Link", "options": "Sales Invoice", "width": 140},
@@ -223,13 +250,15 @@ def get_sales_invoice_report(filters):
         {"label": _("DC Date"), "fieldname": "dc_date", "fieldtype": "Date", "width": 100},
         {"label": _("TR/RR #"), "fieldname": "tr_rr_no", "fieldtype": "Data", "width": 110},
         {"label": _("TR/RR Date"), "fieldname": "tr_date", "fieldtype": "Date", "width": 100},
-        {"label": _("Quantity"), "fieldname": "qty", "fieldtype": "Float", "width": 90},
-        {"label": _("Rate"), "fieldname": "rate", "fieldtype": "Currency", "width": 100},
+        {"label": _("Item"), "fieldname": "item_name", "fieldtype": "Data", "width": 200},
+        {"label": _("Quantity"), "fieldname": "qty", "fieldtype": "int", "width": 90},
+        {"label": _("Rate"), "fieldname": "rate", "fieldtype": "Float", "precision": 2, "width": 100},
         {"label": _("Team"), "fieldname": "team", "fieldtype": "Data", "width": 120},
         {"label": _("Batch No"), "fieldname": "batch_no", "fieldtype": "Data", "width": 120},
-        {"label": _("1% Tax"), "fieldname": "tax_1", "fieldtype": "Currency", "width": 110},
-        {"label": _("0.10% Tax"), "fieldname": "tax_01", "fieldtype": "Currency", "width": 110},
-        {"label": _("Net Amount"), "fieldname": "net_amount", "fieldtype": "Currency", "width": 120},
+        {"label": _("1% Tax"), "fieldname": "tax_1", "fieldtype": "Float", "precision": 2, "width": 110},
+        {"label": _("0.10% Tax"), "fieldname": "tax_01", "fieldtype": "Float", "precision": 2, "width": 110},
+        {"label": _("Net Amount"), "fieldname": "net_amount", "fieldtype": "Float", "precision": 2, "width": 120},
+        {"label": _("Status"), "fieldname": "status", "fieldtype": "Data", "width": 130},
     ]
 
     conditions = ""
@@ -237,7 +266,7 @@ def get_sales_invoice_report(filters):
         conditions += " AND si.customer = %(party_name)s"
 
     values = dict(filters)
-    values["tax_1_account"] = "Add Tax 1 % - PCW"      # <-- apne asal account name se check karein
+    values["tax_1_account"] = "Add Tax - PCW"        # 1% wala account (screenshot ke mutabiq)
     values["tax_01_account"] = "Add Tax 0.1 % - PCW"
 
     data = frappe.db.sql("""
@@ -251,9 +280,10 @@ def get_sales_invoice_report(filters):
             od.dc_date AS dc_date,
             od.tr__rr_no AS tr_rr_no,
             od.tr_date AS tr_date,
+            sii.item_name AS item_name,
             sii.qty AS qty,
             sii.rate AS rate,
-            i.belong_to AS team,
+            si.team AS team,
             sii.batch_no AS batch_no,
             (SELECT IFNULL(SUM(stc.base_tax_amount), 0)
              FROM `tabSales Taxes and Charges` stc
@@ -265,12 +295,14 @@ def get_sales_invoice_report(filters):
              WHERE stc.parent = si.name
                 AND stc.parenttype = 'Sales Invoice'
                 AND stc.account_head = %(tax_01_account)s) AS tax_01,
-            si.grand_total AS net_amount
+            si.grand_total AS net_amount,
+            si.status AS status
         FROM `tabSales Invoice` si
-        LEFT JOIN `tabOrder Details Child` od ON od.parent = si.name
+        LEFT JOIN `tabOrder Details Child` od
+            ON od.parent = si.name AND od.parenttype = 'Sales Invoice'
         LEFT JOIN `tabSales Invoice Item` sii ON sii.parent = si.name
-        LEFT JOIN `tabItem` i ON i.name = sii.item_code
         WHERE si.docstatus < 2
+            AND si.status != 'Cancelled'
             AND si.posting_date BETWEEN %(from_date)s AND %(to_date)s
             {conditions}
         ORDER BY si.posting_date DESC, si.name, sii.idx
