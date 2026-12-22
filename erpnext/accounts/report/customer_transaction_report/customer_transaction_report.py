@@ -235,7 +235,68 @@ def get_delivery_challan_report(filters):
         ORDER BY dn.posting_date DESC, dn.name, dni.idx
     """.format(conditions=conditions), filters, as_dict=True)
 
+    # ERPNext "billed" amount se nikalta hai, is liye discount farq par
+    # "To Bill" reh jata hai. Qty puri invoice ho chuki ho to Completed dikhao.
+    to_bill = list({row.voucher_no for row in data if row.status == "To Bill"})
+    invoiced = get_fully_invoiced_dns(to_bill)
+    for row in data:
+        if row.voucher_no in invoiced:
+            row.status = "Completed"
+
     return columns, data
+
+
+def get_fully_invoiced_dns(dn_names):
+    """Wo Delivery Notes jin ki har paid line ki qty submitted invoices mein aa chuki hai.
+    Free (zero amount) lines check nahi hoti, ERPNext bhi unhein billing mein nahi ginta."""
+    if not dn_names:
+        return set()
+
+    items = frappe.db.sql("""
+        SELECT name, parent, so_detail, stock_qty
+        FROM `tabDelivery Note Item`
+        WHERE parent IN %(names)s AND amount > 0
+    """, {"names": tuple(dn_names)}, as_dict=True)
+
+    so_details = tuple({i.so_detail for i in items if i.so_detail})
+    dn_details = tuple({i.name for i in items if not i.so_detail})
+    delivered, invoiced = {}, {}
+
+    if so_details:
+        # Ek SO line kai DN mein ja sakti hai, is liye total delivered vs total invoiced
+        delivered.update(frappe.db.sql("""
+            SELECT dni.so_detail, SUM(dni.stock_qty)
+            FROM `tabDelivery Note Item` dni
+            INNER JOIN `tabDelivery Note` dn ON dn.name = dni.parent
+            WHERE dn.docstatus = 1 AND dni.amount != 0 AND dni.so_detail IN %(keys)s
+            GROUP BY dni.so_detail
+        """, {"keys": so_details}))
+        invoiced.update(frappe.db.sql("""
+            SELECT sii.so_detail, SUM(sii.stock_qty)
+            FROM `tabSales Invoice Item` sii
+            INNER JOIN `tabSales Invoice` si ON si.name = sii.parent
+            WHERE si.docstatus = 1 AND sii.amount != 0 AND sii.so_detail IN %(keys)s
+            GROUP BY sii.so_detail
+        """, {"keys": so_details}))
+
+    if dn_details:
+        delivered.update({i.name: i.stock_qty for i in items if not i.so_detail})
+        invoiced.update(frappe.db.sql("""
+            SELECT sii.dn_detail, SUM(sii.stock_qty)
+            FROM `tabSales Invoice Item` sii
+            INNER JOIN `tabSales Invoice` si ON si.name = sii.parent
+            WHERE si.docstatus = 1 AND sii.amount != 0 AND sii.dn_detail IN %(keys)s
+            GROUP BY sii.dn_detail
+        """, {"keys": dn_details}))
+
+    checked, pending = set(), set()
+    for i in items:
+        key = i.so_detail or i.name
+        checked.add(i.parent)
+        if (invoiced.get(key) or 0) + 0.001 < (delivered.get(key) or 0):
+            pending.add(i.parent)
+
+    return checked - pending
 
 
 # ------------------------------------------------------------ Sales Invoice
