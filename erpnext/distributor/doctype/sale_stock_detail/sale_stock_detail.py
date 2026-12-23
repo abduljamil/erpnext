@@ -52,7 +52,7 @@ def _hide_pdf_info(data):
 def _try_open(source):
     pdf = pdfplumber.open(source)
     try:
-        pdf.pages  # pages ab hi parse ho jati hain, taake masla yahin pakda jaye
+        pdf.pages
     except Exception:
         try:
             pdf.close()
@@ -1410,7 +1410,9 @@ def _parse_timergara(path):
                         "tout": v[12],
                         "transfer_net": _fmt_num(transfer),
                         "balance": v[13],
-                        "closing_stock": v[13],  # JS 'closing_stock' naam dhoondhe to bhi mile
+                        "closing_stock": v[
+                            13
+                        ],  # JS 'closing_stock' naam dhoondhe to bhi mile
                         "timergara_stock": True,
                         "sale_is_net": True,
                     }
@@ -1445,9 +1447,7 @@ def _parse_kohat(path):
                     continue
                 rest = tok[ri + 1 :]
                 # sale amount minus bhi ho sakta hai (sale return: -8404.90)
-                ai = next(
-                    (i for i, t in enumerate(rest) if _K_AMT_RE.match(t)), None
-                )
+                ai = next((i for i, t in enumerate(rest) if _K_AMT_RE.match(t)), None)
                 if ai is None or not (2 <= ai <= 4):
                     continue
                 pre, amount, post = rest[:ai], rest[ai], rest[ai + 1 :]

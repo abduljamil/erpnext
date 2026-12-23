@@ -30,6 +30,21 @@
 	/* Style for the new combined total row */
 	var total_style = "background-color: #e9ecef; font-weight: bold; -webkit-print-color-adjust: exact; print-color-adjust: exact;";
 	var last_total = null;
+
+	/* Payment Entry only: remove the company suffix */
+	var strip_abbr = function (text) {
+		return (text || "").toString().replace(/ - PCW\b/g, "");
+	};
+
+	/* Payment Entry only: remove "Amount PKR ... received from ..." and "Amount PKR ..." */
+	var clean_remarks = function (text) {
+		return strip_abbr(text).split(/\r?\n|<br\s*\/?>/i).map(function (line) {
+			return line
+				.replace(/^\s*Amount\s+[A-Z]{3}\s+[\d,.]+\s+(received from|to)\s.*$/i, "")
+				.replace(/^\s*Amount\s+[A-Z]{3}\s+[\d,.]+\s+against/i, "Against")
+				.trim();
+		}).filter(Boolean).join("<br>");
+	};
 %}
 
 <div style="text-align: center; margin-bottom: 5px;">
@@ -107,12 +122,12 @@
 					<br>{%= row.voucher_no %}</td>
 				<td style="{%= cell_style %}">
 					{% if(!(filters.party || filters.account)) { %}
-						{%= row.party || row.account %}
+						{%= is_pe ? strip_abbr(row.party || row.account) : (row.party || row.account) %}
 						<br>
 					{% } %}
 
-					{%= __("Against") %}: {%= row.against %}
-					<br>{%= __("Remarks") %}: {%= row.remarks %}
+					{%= __("Against") %}: {%= is_pe ? strip_abbr(row.against) : row.against %}
+					<br>{%= __("Remarks") %}: {%= is_pe ? clean_remarks(row.remarks) : row.remarks %}
 					{% if(row.bill_no) { %}
 						<br>{%= __("Supplier Invoice No") %}: {%= row.bill_no %}
 					{% } %}
