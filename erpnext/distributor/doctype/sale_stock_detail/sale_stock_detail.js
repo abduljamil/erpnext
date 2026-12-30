@@ -12,19 +12,44 @@ const SSD = {
 };
 const VALIDATE_METHOD = 'erpnext.distributor.doctype.sale_stock_detail.sale_stock_detail.validate_sale_stock';
 
-// ---------------------------------------------------------------------------
-// Single place where closing stock is calculated.
-// - tin / tout = Transfer IN / Transfer OUT (hidden Int fields on SSR Product Detail).
-//   Closing = Opening + Purchase + T.IN - T.OUT - Return - Sale - Bonus
-// - Kuch PDFs (Sahiwal / Thatta / Okara / Muslim / Karachi / DIK / Mingora ...) mein "sale"
-//   pehle hi NET sale hoti hai (return pehle se minus ho chuka hota hai). Aisi rows ke liye
-//   return dobara minus nahi karna chahiye. Server in rows par sale_is_net = true bhejta hai.
-// ---------------------------------------------------------------------------
+// Child table ke field ka asli fieldname label se (na mile to fallback)
+function field_by_label(label, fallback) {
+	const df = (frappe.meta.get_docfields('SSR Product Detail') || [])
+		.find(f => (f.label || '').trim().toLowerCase() === label.toLowerCase());
+	return df ? df.fieldname : fallback;
+}
+const adj_field = () => field_by_label('Adjustment', 'adjustment');
+const pret_field = () => field_by_label('Purchase Return', 'purchase_return');
+const tsale_field = () => field_by_label('Total Sale', 'total_sale');
+
+
+function fill_peshawar(row) {
+	const total = flt(row.opening_stock) + flt(row.purchase) - flt(row[pret_field()]);
+	const total_sale = flt(row.sale) - flt(row.return);
+	row.total = total;
+	row[tsale_field()] = total_sale;
+	row.closing_stock = total - total_sale + flt(row[adj_field()]);
+	row.value = total_sale * flt(row.trade_price);
+	row.closing_value = row.closing_stock * flt(row.trade_price);
+}
+
+// Haath se koi value badle to Peshawar row dobara calculate ho
+function peshawar_update(frm, cdt, cdn) {
+	if (frm.doc.city !== 'Peshawar') { return false; }
+	fill_peshawar(locals[cdt][cdn]);
+	frm.refresh_field('selling_product');
+	frm.compute_total_value_sale(frm);
+	frm.compute_total_stock_value(frm);
+	return true;
+}
+
 function calc_closing(row) {
 	const total = (row.opening_stock || 0) + (row.purchase || 0)
 		+ (row.tin || 0) - (row.tout || 0);
 	const ret = row.sale_is_net ? 0 : (row.return || 0);
-	return total - ret - (row.sale || 0) - (row.bonus || 0);
+	const bonus = row.bonus || 0;
+	const adjustment = flt(row[adj_field()]);
+	return total + adjustment - ret - (row.sale || 0) - bonus;
 }
 
 frappe.ui.form.on('Sale Stock Detail', {
@@ -95,6 +120,7 @@ frappe.ui.form.on('Sale Stock Detail', {
 					var info = r.message;
 					if (!info) { return; }   // server ne error throw kiya (e.g. same dates)
 					var len = info.length;
+					const adj = adj_field();
 					for (let index = 0; index < len; index++) {
 						let element = info[index];
 						var child = cur_frm.add_child("selling_product");
@@ -104,6 +130,23 @@ frappe.ui.form.on('Sale Stock Detail', {
 						// Transfer IN / OUT bhi values se pehle set karein (hidden fields tin / tout)
 						child.tin = parseFloat(element.tin) || 0;
 						child.tout = parseFloat(element.tout) || 0;
+						// Adjustment bhi values se pehle, taake closing mein shamil ho
+						child[adj] = parseFloat(element.adjustment) || 0;
+						if (dist_city === 'Peshawar') {
+							// values seedha row mein, taake koi trigger inhein na badle
+							frappe.model.set_value(child.doctype, child.name, "code", element.code)
+							frappe.model.set_value(child.doctype, child.name, "product_name", element.item_name || element.item)
+							const num = v => parseFloat(v) || 0;
+							child.trade_price = num(element.trade_price);
+							child.opening_stock = num(element.opening_stock);
+							child.purchase = num(element.purchase);
+							child[pret_field()] = num(element.purchase_return);
+							child.sale = num(element.sale);
+							child.return = num(element.return);
+							child.bonus = num(element.bonus);
+							fill_peshawar(child);
+							continue;
+						}
 						// code and product name come from the Item master
 						frappe.model.set_value(child.doctype, child.name, "code", element.code)
 						frappe.model.set_value(child.doctype, child.name, "product_name", element.item_name || element.item)
@@ -114,12 +157,18 @@ frappe.ui.form.on('Sale Stock Detail', {
 						}
 						frappe.model.set_value(child.doctype, child.name, "tin", child.tin)
 						frappe.model.set_value(child.doctype, child.name, "tout", child.tout)
+						frappe.model.set_value(child.doctype, child.name, adj, child[adj])
 						frappe.model.set_value(child.doctype, child.name, "opening_stock", parseFloat(element.opening_stock))
 						frappe.model.set_value(child.doctype, child.name, "purchase", parseFloat(element.purchase))
 						frappe.model.set_value(child.doctype, child.name, "return", parseFloat(element.return))
 						frappe.model.set_value(child.doctype, child.name, "sale", parseFloat(element.sale))
 						frappe.model.set_value(child.doctype, child.name, "bonus", parseFloat(element.bonus))
 						cur_frm.refresh_field("selling_product")
+					}
+					cur_frm.refresh_field("selling_product")
+					if (dist_city === 'Peshawar') {
+						frm.compute_total_value_sale(frm);
+						frm.compute_total_stock_value(frm);
 					}
 					// PDF process hone ke baad automatic validation
 					run_validate(frm, true);
@@ -141,22 +190,26 @@ frappe.ui.form.on('SSR Product Detail', {
 		//frm.check_dupilcate_item(frm,row);
 	},
 	opening_stock: function (frm, cdt, cdn) {
+		if (peshawar_update(frm, cdt, cdn)) { return; }
 		let row = locals[cdt][cdn];
 		frappe.model.set_value(cdt, cdn, 'total', (row.opening_stock || 0) + (row.purchase || 0));
 		frappe.model.set_value(cdt, cdn, 'closing_stock', calc_closing(row));
 	},
 	purchase: function (frm, cdt, cdn) {
+		if (peshawar_update(frm, cdt, cdn)) { return; }
 		let row = locals[cdt][cdn];
 		frappe.model.set_value(cdt, cdn, 'total', (row.opening_stock || 0) + (row.purchase || 0));
 		frappe.model.set_value(cdt, cdn, 'closing_stock', calc_closing(row));
 	},
 	return: function (frm, cdt, cdn) {
+		if (peshawar_update(frm, cdt, cdn)) { return; }
 		let row = locals[cdt][cdn];
 		if (!row.return) {
 			frappe.model.set_value(cdt, cdn, 'return', 0)
 		}
 	},
 	sale: function (frm, cdt, cdn) {
+		if (peshawar_update(frm, cdt, cdn)) { return; }
 		let row = locals[cdt][cdn];
 		if (row.sale) {
 			frappe.model.set_value(cdt, cdn, 'value', row.sale * row.trade_price);
@@ -167,16 +220,30 @@ frappe.ui.form.on('SSR Product Detail', {
 		}
 	},
 	bonus: function (frm, cdt, cdn) {
+		if (peshawar_update(frm, cdt, cdn)) { return; }
 		let row = locals[cdt][cdn];
 		frappe.model.set_value(cdt, cdn, 'closing_stock', calc_closing(row));
 	},
 	tin: function (frm, cdt, cdn) {
+		if (peshawar_update(frm, cdt, cdn)) { return; }
 		let row = locals[cdt][cdn];
 		frappe.model.set_value(cdt, cdn, 'closing_stock', calc_closing(row));
 	},
 	tout: function (frm, cdt, cdn) {
+		if (peshawar_update(frm, cdt, cdn)) { return; }
 		let row = locals[cdt][cdn];
 		frappe.model.set_value(cdt, cdn, 'closing_stock', calc_closing(row));
+	},
+	adjustment: function (frm, cdt, cdn) {
+		if (peshawar_update(frm, cdt, cdn)) { return; }
+		let row = locals[cdt][cdn];
+		frappe.model.set_value(cdt, cdn, 'closing_stock', calc_closing(row));
+	},
+	purchase_return: function (frm, cdt, cdn) {
+		peshawar_update(frm, cdt, cdn);
+	},
+	trade_price: function (frm, cdt, cdn) {
+		peshawar_update(frm, cdt, cdn);
 	},
 	closing_stock: function (frm, cdt, cdn) {
 		let row = locals[cdt][cdn];
@@ -187,13 +254,6 @@ frappe.ui.form.on('SSR Product Detail', {
 	}
 });
 
-
-// ---------------------------------------------------------------------------
-// Validate
-// after_process = true  -> PDF abhi process hui hai (table PDF se hi bani hai,
-//                          is liye table vs PDF compare skip hota hai)
-// after_process = false -> Validate button, table bhi PDF se compare hoti hai
-// ---------------------------------------------------------------------------
 function run_validate(frm, after_process) {
 	const d = frm.doc;
 	if (!d[SSD.pdf] || !d[SSD.city]) {
