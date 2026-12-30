@@ -1920,6 +1920,22 @@ def _auto_parse(path):
     return []
 
 
+def _apply_net_sale(info):
+    """Sale = Sale - Return (net sale). Return dobara minus na ho."""
+
+    def first_number(v):
+        # "4305: 415" -> 4305 (bonus chhor do), "-" ya khali -> 0
+        m = re.match(r"\s*(-?\d[\d,]*)", str(v or ""))
+        return float(m.group(1).replace(",", "")) if m else 0.0
+
+    for r in info:
+        sale = first_number(r.get("sale"))
+        ret = first_number(r.get("return"))
+        r["sale"] = _fmt_num(sale - ret)
+        r["return"] = _fmt_num(ret)
+        r["sale_is_net"] = True
+
+
 def _legacy_parse(path, dist_city):
     """Purane city-wise table/text parsers. Koi city match na ho to None.
     Alag function hai taake is mein koi bhi error baqi parsers ko kharab na kare
@@ -2039,6 +2055,8 @@ def _legacy_parse(path, dist_city):
                 if i[7] == "-":
                     i[7] = re.sub("-", "0", i[7])
         info = filter_data_peshawar(require_data)
+        if dist_city == "Peshawar":
+            _apply_net_sale(info)
     elif (
         dist_city == "Hyderabad"
         or dist_city == "Larkana"
@@ -3193,15 +3211,24 @@ def validate_sale_stock(pdf_file, dist_city, doc_territory=None, rows=None):
             seen[dkey] = idx
 
         # sale / stock sanity
+        # sale / stock sanity
         op, pu = vals.get("opening_stock", 0), vals.get("purchase", 0)
+        # sa, bo = vals.get("sale", 0), vals.get("bonus", 0)
         sa, bo = vals.get("sale", 0), vals.get("bonus", 0)
-        # bechne ke liye maujood stock = opening + purchase (+ purchase bonus + transfer IN-OUT)
+        if x.get("peshawar_stock"):
+            bo = 0  # ye opening bonus hai, sale bonus nahi
+
+        # net sale mein return pehle hi minus ho chuka hota hai, dobara add nahi karna
+        ret = 0 if x.get("sale_is_net") else vals.get("return", 0)
+        # maujood stock = opening + purchase + return (+ purchase bonus + transfer IN-OUT)
         avail = (
             op
             + pu
+            + ret
             + (_num(x.get("purchase_bonus")) or 0)
             + (_num(x.get("transfer_net")) or 0)
         )
+        avail += _num(x.get("adjustment")) or 0
         # Area Wise Sales mein opening/purchase PDF mein nahi hote, isliye stock check skip
         if sa + bo > avail + 0.5 and not x.get("area_sale"):
             add(
@@ -3209,8 +3236,8 @@ def validate_sale_stock(pdf_file, dist_city, doc_territory=None, rows=None):
                 "Sale entry",
                 idx,
                 label,
-                "Sale(%s)+Bonus(%s) maujood stock (%s = Opening %s + Purchase %s + bonus/transfer) se zyada hai"
-                % (sa, bo, avail, op, pu),
+                "Sale(%s)+Bonus(%s) maujood stock (%s = Opening %s + Purchase %s + Return %s + bonus/transfer) se zyada hai"
+                % (sa, bo, avail, op, pu, ret),
             )
         if any(x.get(f) for f in _STOCK_FLAGS):
             tot = _num(x["total"]) if x.get("total") is not None else None
@@ -3229,6 +3256,7 @@ def validate_sale_stock(pdf_file, dist_city, doc_territory=None, rows=None):
             bal = _num(x.get("balance"))
             ret = 0 if x.get("sale_is_net") else vals.get("return", 0)
             exp_bal = op + pu + pb - sa - bo + ret
+            exp_bal += _num(x.get("adjustment")) or 0
             if bal is not None and abs(exp_bal - bal) > 0.5:
                 add(
                     "warning",
@@ -3340,10 +3368,7 @@ def debug_pdf_text(pdf_file, max_lines=80):
 
 @frappe.whitelist()
 def debug_parse_rows(pdf_file, dist_city):
-    """Diagnosis: parse_pdf ne kaun si rows di aur har row ka Item master mein kya haal hai.
-    bench --site <site> execute <module path>.sale_stock_detail.debug_parse_rows \
-        --args '["/private/files/x.pdf", "Rahim Yar Khan"]'
-    """
+
     rows = parse_pdf(pdf_file, dist_city, skip_date_check=1)
     out = {"parser_version": PARSER_VERSION, "rows": []}
     for r in rows:
@@ -3371,3 +3396,139 @@ def debug_parse_rows(pdf_file, dist_city):
             }
         )
     return out
+
+
+# ===========================================================================
+# PESHAWAR parser  (v2: bonus alag, sirf qty ka hisaab)
+# Row: <code> <name...> <rate> + values:
+#    0 opening,          1 bonus
+#    2 purchase,         3 bonus
+#    4 purchase return,  5 bonus
+#    6 total,            7 bonus
+#    8 sale,             9 bonus
+#   10 sales return,    11 bonus
+#   12 net sale,        13 bonus
+#   14 sale value,      15, 16 adjustment
+#   17 closing,         18 closing bonus, ...
+# Table ka closing sirf QTY se banta hai (PDF ka Balance), bonus is mein shamil nahi.
+#   purchase = purchase - purchase return
+#   sale     = net sale (sale - sales return)
+#   closing  = opening + purchase - sale
+# ===========================================================================
+def _parse_peshawar(path):
+    rows = []
+    with _open_pdf(path) as pdf:
+        for page in pdf.pages:
+            for ln in _page_lines(page):
+                # table ki border / dotted lines ke characters hata do
+                tok = [
+                    t
+                    for t in ln.replace("|", " ").replace("\u00a6", " ").split()
+                    if not re.match(r"^[.:_\u2026\u00b7]+$", t)
+                ]
+                if len(tok) < 20 or not re.match(r"^\d{4,}$", tok[0]):
+                    continue
+                ri = next(
+                    (i for i in range(2, len(tok)) if _G_RATE_RE.match(tok[i])), None
+                )
+                if ri is None:
+                    continue
+                vals = tok[ri + 1 :]
+                if len(vals) < 19 or not all(_G_NUM_RE.match(t) for t in vals):
+                    continue
+                n = [_num(t) or 0 for t in vals]
+                # format check: net sale = sale - sales return
+                if abs(n[8] - n[10] - n[12]) > 0.5:
+                    continue
+                name = " ".join(tok[1:ri]).strip()
+                if not name or _is_ignored_item(name):
+                    continue
+                rows.append(
+                    {
+                        "item": name,
+                        "item_full": name,
+                        "pdf_code": tok[0],
+                        "trade_price": tok[ri].replace(",", ""),
+                        "opening_stock": _fmt_num(n[0]),
+                        "purchase": _fmt_num(n[2]),  # poori purchase
+                        "purchase_bonus": "0",
+                        "total": _fmt_num(n[6]),
+                        "sale": _fmt_num(n[8]),  # poori sale
+                        "total_sale": _fmt_num(n[12]),  # sale - sales return
+                        # bonus 0: warna form closing se bonus bhi minus kar deta hai
+                        "bonus": _fmt_num(n[18]),  # closing (bacha hua) bonus
+                        "return": _fmt_num(n[10]),  # sales return
+                        "purchase_return": _fmt_num(n[4]),
+                        "balance": _fmt_num(n[17]),
+                        "closing_stock": _fmt_num(n[17]),
+                        # PDF ka bonus (sirf record ke liye)
+                        "adjustment": _fmt_num(n[15]),
+                        "pdf_sale_bonus": _fmt_num(n[13]),
+                        "pdf_closing_bonus": _fmt_num(n[18]),
+                        "peshawar_stock": True,
+                    }
+                )
+    return rows
+
+
+SPECIAL_PARSERS["Peshawar"] = _parse_peshawar
+_STOCK_FLAGS = _STOCK_FLAGS + ("peshawar_stock",)
+
+
+# ===========================================================================
+# MARDAN parser  (Kamal Medicines 'SALES & STOCK REPORT')
+# Row: <code> <name...> <T.P.> + 18 values:
+#   0 open qty, 1 value, 2 purchase, 3 purchase bon, 4 value, 5 B.C/S.In,
+#   6 sale, 7 sale bon, 8 sale return, 9 return bon, 10 net sale, 11 net bon,
+#   12 net value, 13 P.R (purchase return), 14 transfer out, 15 transfer in,
+#   16 closing qty, 17 closing value
+# Closing = Open + Purchase - P.R - Net Sale - Net Bonus (+ pur. bonus, transfer)
+# ===========================================================================
+def _parse_mardan(path):
+    rows = []
+    with _open_pdf(path) as pdf:
+        for page in pdf.pages:
+            for ln in _page_lines(page):
+                tok = ln.split()
+                if len(tok) < 21 or not re.match(r"^\d+$", tok[0]):
+                    continue
+                rate, vals = tok[-19], tok[-18:]
+                if not re.match(r"^\d[\d,]*\.\d{2,4}$", rate):
+                    continue
+                if not all(_G_NUM_RE.match(t) for t in vals):
+                    continue
+                n = [_num(t) or 0 for t in vals]
+                if abs(n[6] - n[8] - n[10]) > 0.5:
+                    continue
+                name = " ".join(tok[1:-19]).strip()
+                if not name or _is_ignored_item(name):
+                    continue
+                tin, tout = n[15] + n[5], n[14]
+                rows.append(
+                    {
+                        "item": name,
+                        "item_full": name.replace("SAVLOX", "SAVELOX"),
+                        "pdf_code": tok[0],
+                        "trade_price": rate.replace(",", ""),
+                        "opening_stock": _fmt_num(n[0]),
+                        "purchase": _fmt_num(n[2]),
+                        "purchase_return": _fmt_num(n[13]),
+                        "total": _fmt_num(n[0] + n[2] - n[13] + tin - tout),
+                        "sale": _fmt_num(n[6]),
+                        "return": _fmt_num(n[8]),
+                        "total_sale": _fmt_num(n[10]),
+                        "bonus": _fmt_num(n[11]),
+                        "adjustment": _fmt_num(n[3]),  # purchase bonus
+                        "tin": _fmt_num(tin),
+                        "tout": _fmt_num(tout),
+                        "transfer_net": _fmt_num(tin - tout),
+                        "balance": _fmt_num(n[16]),
+                        "closing_stock": _fmt_num(n[16]),
+                        "mardan_stock": True,
+                    }
+                )
+    return rows
+
+
+SPECIAL_PARSERS["Mardan"] = _parse_mardan
+_STOCK_FLAGS = _STOCK_FLAGS + ("mardan_stock",)
